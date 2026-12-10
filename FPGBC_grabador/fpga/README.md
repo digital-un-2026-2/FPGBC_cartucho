@@ -30,31 +30,50 @@ El TOP es estructural: conecta transporte, protocolo, controlador de cartucho y 
 
 ```mermaid
 flowchart LR
-    MCU[CH32V203] <-->|SCLK MOSI MISO CS_N| SPI[SPI_TOP]
-    SPI <-->|rx_data / tx_data / rx_valid| PRO[PROTOCOL_TOP]
-    PRO <-->|Solicitudes y estado| BUS[CART_BUS_TOP]
-    BUS <-->|Dirección datos RD WR| CART[Cartucho físico]
-    BUS -->|sample_valid / sample_index| RAM[CART_BUFFER]
-    CART -->|cart_data| RAM
-    PRO -->|read_index| RAM
-    RAM -->|read_data| PRO
+    PC[PC / scripts Python]
+    MCU[Microcontrolador CH32V203]
+    FPGA[FPGA - cart_top]
+    CART[Cartucho GB/GBC]
+
+    PC -->|USB CDC| MCU
+    MCU -->|SPI de control| FPGA
+    FPGA -->|Bus del cartucho| CART
 ```
+
+```mermaid
+flowchart TD
+    TOP[cart_top]
+
+    TOP --> SPI[SPI_TOP]
+    TOP --> PROTO[PROTOCOL_TOP]
+    TOP --> CARTBUS[CART_BUS_TOP]
+
+    SPI --> SPI_SYNC[SPI_SYNC]
+    SPI --> SPI_COUNTER[SPI_COUNTER]
+    SPI --> SPI_SHIFT[SPI_SHIFT_REG]
+    SPI --> SPI_CTRL[SPI_CONTROL]
+
+    PROTO --> PROTO_SHORT[PROTOCOL_SHORT_*]
+    PROTO --> PROTO_READ[PROTOCOL_READ_*]
+    PROTO --> PROTO_PAGE[PROTOCOL_PAGE_*]
+    PROTO --> CRC[CRC16]
+
+    CARTBUS --> CART_CTRL[CART_CONTROL]
+    CARTBUS --> BUS_CTRL[BUS_CONTROL]
+    CARTBUS --> BUS_TIMER[BUS_TIMER]
+    CARTBUS --> BUS_DATA[BUS_DATA]
+    CARTBUS --> CART_READ[CART_READ_DATA]
+    CARTBUS --> CART_STATUS[CART_STATUS]
+    CARTBUS --> CART_BUF[CART_BUFFER]
+    CARTBUS --> MBC5[MBC5_DATA]
+    CARTBUS --> NOR[NOR_*]
+```
+
+*La jerarquía se muestra de forma general. `CART_BUFFER` pertenece a `rtl/CARTRIDGE/`, pero se instancia directamente en `cart_top`.*
 
 Todos estos bloques forman parte de `cart_top.v`. Los pines SPI se sincronizan con `clk`; SCLK no se usa como reloj de registros.
 
 ### 2.1. Transporte SPI (`rtl/SPI/`)
-
-```mermaid
-flowchart TD
-    T[SPI_TOP] --> S[SPI_SYNC]
-    T --> C[SPI_CONTROL]
-    T --> N[SPI_COUNTER]
-    T --> R[SPI_SHIFT_REG]
-    S -->|selected rise fall| C
-    N -->|n_bits| C
-    C -->|CLR SH_RX| N
-    C -->|SH_RX LD_TX SH_TX CLR| R
-```
 
 | Archivo | Función |
 |---|---|
@@ -69,19 +88,24 @@ El protocolo eléctrico es SPI modo 0, MSB primero: recibe en flanco ascendente 
 ### 2.2. Protocolo de aplicación (`rtl/PROTOCOL/`)
 
 ```mermaid
-flowchart TD
-    P[PROTOCOL_TOP] --> C[PROTOCOL_CONTROL]
-    P --> R[PROTOCOL_READ_CONTROL / DATA]
-    P --> W[PROTOCOL_PAGE_CONTROL / DATA]
-    P --> S[PROTOCOL_SHORT_CONTROL / DATA]
-    P --> D[PROTOCOL_DATA]
-    C -->|54| R
-    C -->|59| W
-    C -->|Otros| S
-    W --> CRC[CRC16]
-    R --> D
-    W --> D
-    S --> D
+flowchart LR
+    A[Comando SPI desde el micro] --> B[SPI_TOP]
+    B --> C[PROTOCOL_TOP]
+    C --> D{Tipo de operacion}
+
+    D -->|Lectura| E[CART_BUS_TOP]
+    D -->|Identificacion| E
+    D -->|Borrado| E
+    D -->|Programacion| E
+
+    E --> F[Control del bus del cartucho]
+    F --> G[ROM / Flash del cartucho]
+
+    G --> F
+    F --> E
+    E --> C
+    C --> B
+    B --> H[Respuesta SPI al micro]
 ```
 
 | Archivo | Función |
@@ -101,22 +125,18 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    T[CART_BUS_TOP] --> C[CART_CONTROL]
-    T --> B[BUS_CONTROL]
-    T --> D[BUS_DATA]
-    T --> TM[BUS_TIMER]
-    T --> M[MBC5_DATA]
-    T --> R[CART_READ_DATA]
-    T --> N[NOR_DATA]
-    T --> S[CART_STATUS]
-    T --> Q[NOR_SEQUENCE]
-    T --> I[NOR_IDENTIFICATION]
-    T --> P[NOR_POLLING]
-    C <-->|Solicitudes y eventos| B
-    B <-->|Temporización| TM
-    B -->|Control eléctrico| D
-    N --> Q
-    P -->|Resultado| C
+    CARTBUS[CART_BUS_TOP]
+
+    CARTBUS --> CTRL[CART_CONTROL]
+    CARTBUS --> PHY[BUS_CONTROL + BUS_TIMER + BUS_DATA]
+    CARTBUS --> READ[CART_READ_DATA]
+    CARTBUS --> STATUS[CART_STATUS]
+    CARTBUS --> BUFFER[CART_BUFFER]
+    CARTBUS --> MAP[MBC5_DATA]
+    CARTBUS --> NORSEQ[NOR_SEQUENCE]
+    CARTBUS --> NORID[NOR_IDENTIFICATION]
+    CARTBUS --> NORPOLL[NOR_POLLING]
+    CARTBUS --> NORDATA[NOR_DATA]
 ```
 
 | Archivo | Función |
@@ -141,63 +161,13 @@ La división entre `CART_CONTROL` y `BUS_CONTROL` permite distinguir qué operac
 
 ### Control de operaciones: CART_CONTROL
 
-```mermaid
-stateDiagram-v2
-    [*] --> S_IDLE
-    S_IDLE --> S_READ: begin_read
-    S_IDLE --> S_BANK: begin_bank
-    S_IDLE --> S_IDENTIFY: begin_flash
-    S_IDLE --> S_ERASE: begin_modify tipo 0
-    S_IDLE --> S_PROGRAM: begin_modify tipo 3
-    S_READ --> S_IDLE: finish_read
-    S_BANK --> S_IDLE: finish_bank
-    S_IDENTIFY --> S_IDLE: finish_flash
-    S_ERASE --> S_IDLE: finish_sequence
-    S_PROGRAM --> S_POLL: begin_poll
-    S_POLL --> S_UNLOCK: poll_success
-    S_POLL --> S_IDLE: poll_fail
-    S_UNLOCK --> S_IDLE: finish_sequence
-```
-
 La prioridad en reposo es modificación, identificación, selección de banco y lectura. El cierre del borrado (tipo 2) limpia la marca de operación pendiente cuando corresponde, sin iniciar una nueva secuencia física. El retorno a S_IDLE al terminar de emitir un borrado no significa que la NOR haya terminado internamente.
 
 ### Control eléctrico: BUS_CONTROL
 
-```mermaid
-flowchart TD
-    IDLE[S_IDLE] -->|Lectura| RS[S_R_SETUP] --> RA[S_R_ACCESS] --> RH[S_R_HOLD]
-    RH -->|next_read| RS
-    RH -->|finish_read| IDLE
-    IDLE -->|Banco o identificación| T[S_TURN]
-    IDLE -->|Modificar| F[S_FIRST] --> T
-    T --> WS[S_W_SETUP] --> WA[S_W_ACCESS] --> WH[S_W_HOLD]
-    WH -->|next_bank| WS
-    WH -->|next_sequence| N[S_NEXT] --> WS
-    WH -->|finish_write| REL[S_RELEASE] --> RET[S_RETURN]
-    RET -->|Sin polling| IDLE
-    RET -->|begin_poll| PS[S_STATUS_SETUP] --> PA[S_STATUS_ACCESS] --> PH[S_STATUS_HOLD] --> PE[S_STATUS_EVAL]
-    PE -->|poll_retry| PS
-    PE -->|poll_success| F
-    PE -->|poll_fail| IDLE
-```
-
 A 40 MHz, cada ciclo dura 25 ns. Cargar 1 en `BUS_TIMER` representa dos ciclos (50 ns) y cargar 15 representa 16 ciclos (400 ns). Una lectura nominal tiene 50 ns de preparación, 400 ns con RD_N bajo y 50 ns de retención: 500 ns por byte, sin contar USB o SPI. Las fases de escritura y retorno coordinan DATA_DIR y la conducción de datos para evitar que ambos lados conduzcan simultáneamente.
 
 ### Lectura SPI: PROTOCOL_READ_CONTROL
-
-```mermaid
-stateDiagram-v2
-    [*] --> S_ARG
-    S_ARG --> S_POLL: argumentos válidos
-    S_ARG --> S_REJECTED: argumentos inválidos
-    S_POLL --> S_AH: ready y no busy
-    S_AH --> S_AL
-    S_AL --> S_NH
-    S_NH --> S_NL
-    S_NL --> S_DATA
-    S_DATA --> S_FINISHED: último byte
-    S_DATA --> S_DATA: más bytes
-```
 
 Al desactivar CS_N, la FSM retorna a S_ARG. El controlador de páginas no necesita una FSM adicional: `page_pos` determina la recepción de argumentos, los 32 datos, CRC y consultas.
 
