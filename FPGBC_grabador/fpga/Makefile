@@ -22,6 +22,14 @@ SYNTH     := $(BUILD_DIR)/$(TOP)_synth.json
 PNR       := $(BUILD_DIR)/$(TOP)_pnr.json
 BITSTREAM := $(BUILD_DIR)/$(TOP).fs
 
+# Puente SPI transparente para programar la Flash externa (W25Q16JV) por USB.
+BRIDGE_TOP       := flash_bridge
+BRIDGE_SRC       := rtl/flash_bridge.v
+BRIDGE_CST       := constraints/flash_bridge.cst
+BRIDGE_SYNTH     := $(BUILD_DIR)/$(BRIDGE_TOP)_synth.json
+BRIDGE_PNR       := $(BUILD_DIR)/$(BRIDGE_TOP)_pnr.json
+BRIDGE_BITSTREAM := $(BUILD_DIR)/$(BRIDGE_TOP).fs
+
 # Restricciones físicas y temporales.
 CST := constraints/cart.cst
 SDC := constraints/cart.sdc
@@ -58,10 +66,13 @@ SOURCES := \
     rtl/SPI/SPI_TOP.v \
     rtl/cart_top.v
 
-.PHONY: all clean
+.PHONY: all flash-bridge clean
 
-# Objetivo principal: generar el bitstream.
+# Objetivo principal: generar el bitstream del grabador de cartuchos.
 all: $(BITSTREAM)
+
+# Objetivo auxiliar: generar el puente SPI hacia la Flash externa de configuración.
+flash-bridge: $(BRIDGE_BITSTREAM)
 
 # Crear el directorio de resultados.
 $(BUILD_DIR):
@@ -98,6 +109,32 @@ $(BITSTREAM): $(PNR) Makefile | $(BUILD_DIR)
 	    -o $(BUILD_DIR)/$(TOP).tmp.fs \
 	    $(PNR)
 	mv $(BUILD_DIR)/$(TOP).tmp.fs "$@"
+
+# Puente SPI hacia Flash externa: síntesis, P&R y empaquetado con SSPI + MSPI como GPIO.
+$(BRIDGE_SYNTH): $(BRIDGE_SRC) Makefile | $(BUILD_DIR)
+	"$(YOSYS)" -Q -T -q \
+	    -l $(BUILD_DIR)/$(BRIDGE_TOP)_synth.log \
+	    -p 'read_verilog $(BRIDGE_SRC); synth_gowin -family $(SYNTH_FAMILY) -top $(BRIDGE_TOP) -json $@; check -assert; stat'
+
+$(BRIDGE_PNR): $(BRIDGE_SYNTH) $(BRIDGE_CST) Makefile | $(BUILD_DIR)
+	"$(NEXTPNR)" \
+	    --device $(DEVICE) \
+	    --top $(BRIDGE_TOP) \
+	    --json $(BRIDGE_SYNTH) \
+	    --write $@ \
+	    --vopt family=$(FAMILY) \
+	    --vopt cst=$(BRIDGE_CST) \
+	    --seed 1 \
+	    --log $(BUILD_DIR)/$(BRIDGE_TOP)_pnr.log
+
+$(BRIDGE_BITSTREAM): $(BRIDGE_PNR) Makefile | $(BUILD_DIR)
+	"$(PACK)" \
+	    -d $(FAMILY) \
+	    --sspi_as_gpio \
+	    --mspi_as_gpio \
+	    -o $(BUILD_DIR)/$(BRIDGE_TOP).tmp.fs \
+	    $(BRIDGE_PNR)
+	mv $(BUILD_DIR)/$(BRIDGE_TOP).tmp.fs "$@"
 
 # Eliminar únicamente los resultados de compilación.
 clean:

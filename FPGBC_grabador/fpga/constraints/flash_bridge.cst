@@ -1,0 +1,41 @@
+// Restricciones físicas del puente USB-SPI para la Flash externa (W25Q16JV)
+// en la FPGA Gowin GW2AR-LV18EQ144PC8/I7.
+// Requiere empaquetar con: gowin_pack --sspi_as_gpio --mspi_as_gpio
+
+// Enlace SPI con el microcontrolador CH32V203 (pines SSPI reutilizados como GPIO).
+// MCU maestro, SPI modo 0, MSB primero.
+
+// SCLK: MCU PA6, pin 16.
+IO_LOC "spi_sclk" 15;
+IO_PORT "spi_sclk" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+
+// MOSI: MCU PB3, pin 39.
+IO_LOC "spi_mosi" 90;
+IO_PORT "spi_mosi" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+
+// MISO: MCU PB4, pin 40.
+IO_LOC "spi_miso" 88;
+IO_PORT "spi_miso" IO_TYPE=LVCMOS33;
+
+// CS_N: MCU PB5, pin 41. Activa en bajo.
+IO_LOC "spi_cs_n" 87;
+IO_PORT "spi_cs_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+
+// Enlace SPI con la Flash externa de configuración W25Q16JV (pines MSPI como GPIO).
+
+// MCLK -> CLK de la Flash externa.
+IO_LOC "flash_clk" 93;
+IO_PORT "flash_clk" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+
+// MCS_N -> CS# de la Flash externa (activa en bajo, pull-up seguro en reposo).
+IO_LOC "flash_cs_n" 94;
+IO_PORT "flash_cs_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// MO -> DI (IO0) de la Flash externa.
+IO_LOC "flash_mosi" 95;
+IO_PORT "flash_mosi" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+
+// MI <- DO (IO1) de la Flash externa.
+IO_LOC "flash_miso" 96;
+IO_PORT "flash_miso" IO_TYPE=LVCMOS33 PULL_MODE=UP;
