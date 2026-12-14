@@ -90,13 +90,18 @@ Todos los siguientes comandos se ejecutan desde la raíz del repositorio.
 | `make firmware micro` | Compilar e instalar el firmware en el CH32V203 (BOOT0 activo). |
 | `make compilar-micro` | Compilar sin instalar. |
 | `make fpga` | Construir si hace falta y cargar el grabador en SRAM. |
-| `make compilar-fpga` | Construir únicamente el bitstream. |
+| `make compilar-fpga` | Construir únicamente el bitstream del grabador de cartuchos. |
+| `make compilar-puente-flash` | Construir únicamente el puente SPI hacia la Flash externa de la FPGA. |
 | `make estado` | Consultar protocolo USB y estado de configuración. |
 | `make guardar SALIDA=copia.bin` | Leer los 8 MiB del cartucho. |
 | `make guardar SALIDA=copia.hex TAMANO=0x10000` | Leer 64 KiB y exportar Intel HEX. |
 | `make cartucho ROM=ejemplo.bin` | Borrar los sectores necesarios, grabar y verificar el ejemplo. |
 | `make cartucho ROM=juego.gbc TODO=1` | Borrar toda la NOR, programar la imagen y verificar los 8 MiB. |
 | `make borrar` | Borrar y verificar toda la NOR. |
+| `make flash-info` | Identificar la Flash externa FPGA (`W25Q16JV`) y ver su cabecera (solo lectura). |
+| `make flash-guardar SALIDA=respaldo_flash.bin` | Respaldar la Flash externa de configuración de la FPGA (solo lectura). |
+| `make flash-comparar BITSTREAM=diseno.fs` | Comparar un `.fs`/`.bin` contra la Flash externa sin escribir (solo lectura). |
+| `make flash-fpga BITSTREAM=diseno.fs` | Grabar un `.fs`/`.bin` en la Flash externa FPGA, verificar y arrancar MSPI. |
 | `make restaurar` | Solicitar arranque MSPI desde la Flash externa de la FPGA. |
 | `make clean` | Eliminar resultados de compilación de FPGA y MCU, no las ROM. |
 
@@ -146,6 +151,37 @@ flowchart TD
 
 La grabación normal conserva los sectores posteriores al último sector afectado; el espacio sobrante dentro de ese último sector queda en `FF`. Con `TODO=1` se comprueba toda la NOR. El diseño permanece cargado hasta que se restaure MSPI, se reconfigure o se produzca un nuevo arranque apropiado; la desconexión USB por sí sola no implica que el firmware ejecute automáticamente `restaurar`.
 
+### Programación de la Flash externa de la FPGA (`W25Q16JV`) por USB-C
+
+Además de cargar bitstreams temporales en la **SRAM** (`make fpga` o `./micro/fpga cargar`), es posible grabar un bitstream de forma **permanente** en la SPI Flash externa de configuración (`W25Q16JV`, 2 MiB) sin necesidad de adaptador JTAG ni cambios en el firmware del CH32V203.
+
+El mecanismo carga temporalmente un puente Verilog mínimo (`fpga/rtl/flash_bridge.v`, empaquetado con `--sspi_as_gpio --mspi_as_gpio`) en la SRAM de la FPGA y reenvía el comando USB SPI transparente (`CMD 0x05`) desde los pines SSPI (`15, 90, 88, 87`) hacia los pines MSPI (`93, 94, 95, 96`) conectados a la `W25Q16JV`:
+
+```mermaid
+flowchart LR
+    PC[PC - pc/flash_ext.py] <-->|USB CDC CMD 0x05| MCU[CH32V203]
+    MCU <-->|SSPI pines 15,87,88,90| FPGA[FPGA - flash_bridge en SRAM]
+    FPGA <-->|MSPI pines 93,94,95,96| FLASH[W25Q16JV 2 MiB]
+```
+
+Flujo recomendado (comienza siempre por lectura y respaldo antes de escribir):
+
+```bash
+# 1. Verificar comunicación, JEDEC ID (EF 40 15) y cabecera actual (solo lectura)
+make flash-info
+
+# 2. Guardar copia de respaldo de la Flash externa (solo lectura)
+make flash-guardar SALIDA=respaldo_flash.bin
+
+# 3. (Opcional) Comparar un .fs local contra lo ya grabado en la Flash (solo lectura)
+make flash-comparar BITSTREAM=/ruta/al/fpgbc_unal.fs
+
+# 4. Grabar .fs (o restaurar un .bin de respaldo), verificar byte a byte y arrancar MSPI
+make flash-fpga BITSTREAM=/ruta/al/fpgbc_unal.fs
+```
+
+También puedes usar el lanzador directo `./flash_fpga --help` (`info`, `guardar`, `comparar`, `grabar`, `borrar`). Si una escritura a la Flash externa se interrumpe, **la FPGA no queda bloqueada**: el CH32V203 entra a modo SSPI (`MODE0=1`) ignorando la Flash externa, por lo que basta con repetir `make flash-fpga` o restaurar tu `respaldo_flash.bin`.
+
 ## 4. Organización del repositorio
 
 ```text
@@ -185,6 +221,7 @@ El RTL final contiene 29 archivos Verilog, con un TOP estructural y separación 
 | `pc/cart_bus.py` | Transporte de comandos, selección de banco y lectura por bloques. |
 | `pc/flash_id.py` | Identificación CFI/Autoselect y regreso a modo lectura. |
 | `pc/flash_write.py` | Geometría, borrado, polling y programación por lotes. |
+| `pc/flash_ext.py` | Programación y respaldo por USB de la SPI Flash externa de la FPGA (`W25Q16JV`). |
 | `pc/imagen.py` | Interpretación y exportación de imágenes binarias e Intel HEX. |
 | `micro/pc/protocolo.py` | Tramas USB y CRC16, compartidos con el cargador. |
 | `micro/pc/fpga_config.py` | Conversión de `.fs` y carga de SRAM. |

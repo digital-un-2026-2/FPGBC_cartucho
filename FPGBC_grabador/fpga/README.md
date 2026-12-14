@@ -231,3 +231,14 @@ Datos del registro incluido `build/cart_top_pnr.log` (último resultado de frecu
 La frecuencia máxima interna no autoriza cambiar el reloj físico: las esperas del bus están calculadas para 40 MHz. Los datos corresponden al reporte suministrado; no a una síntesis nueva. El ZIP no contiene un banco de pruebas RTL independiente. Para las verificaciones de datos incluidas, ver [roms/README.md](../roms/README.md).
 
 No reconfigures la FPGA mientras la NOR esté ocupada. Consulta la recuperación en el [README principal](../README.md). Referencias del diseño: Gowin TN652, S29GL-N (tabla 10.3) y `HDR/Burnmaster-Firmware/CartReaderApp/GB.c`.
+
+## 8. Puente SPI hacia la Flash externa (`flash_bridge`)
+
+Además de `cart_top.fs`, el `fpga/Makefile` ofrece el objetivo `make -C fpga flash-bridge` (o `make compilar-puente-flash` desde la raíz), que compila `rtl/flash_bridge.v` con `constraints/flash_bridge.cst` y empaqueta con `gowin_pack --sspi_as_gpio --mspi_as_gpio` en `build/flash_bridge.fs`.
+
+| Señal | Pin FPGA | Función |
+|---|---|---|
+| `spi_sclk` / `spi_mosi` / `spi_miso` / `spi_cs_n` | 15 / 90 / 88 / 87 | Enlace SSPI desde el CH32V203 |
+| `flash_clk` / `flash_cs_n` / `flash_mosi` / `flash_miso` | 93 / 94 / 95 / 96 | Bus MSPI hacia la SPI Flash externa (`W25Q16JV`) |
+
+El puente ocupa 1 LUT4, 0 DFF y 8 IOB, y mantiene `flash_clk = 0` mientras `spi_cs_n = 1` para evitar flancos espurios durante la transición tras `DONE`.
